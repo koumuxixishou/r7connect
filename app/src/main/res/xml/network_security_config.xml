@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  相机 CCAPI 默认走 HTTP（8080 端口）。为方便连接相机，放开明文流量；
+  若相机启用 HTTPS（443、自签名证书），需在 CcapiClient 中配置信任相机证书的
+  OkHttp（见 CcapiClient.kt 中的 trustAllSsl 说明）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
