@@ -20,17 +20,39 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Install platform / NDK / CMake
+        run: |
+          SDKMGR="$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
+
+      - name: Extract project zip (if uploaded)
+        run: |
+          if [ -f r7connect-src.zip ]; then
+            unzip -o r7connect-src.zip
+            echo "已解压 r7connect-src.zip"
+          else
+            echo "未发现 r7connect-src.zip，使用仓库现有文件"
+          fi
+
+      - name: Show repo layout
+        run: |
+          echo "=== top-level ==="
+          ls -la
+          echo "=== settings.gradle.kts ==="
+          find . -name settings.gradle.kts -not -path './.git/*'
 
       - name: Locate Gradle project
         id: locate
         run: |
           FILE="$(find . -name settings.gradle.kts -not -path './.git/*' | head -n 1)"
           if [ -z "$FILE" ]; then
-            echo "::error::仓库里找不到 settings.gradle.kts，请确认把 canon-r7-wifi 里的文件（含 app 目录）上传到了仓库"
+            echo "::error::仓库里找不到 settings.gradle.kts。请确认已上传 r7connect-src.zip 或工程文件。"
             exit 1
           fi
           DIR="$(dirname "$FILE")"
