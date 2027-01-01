@@ -20,19 +20,29 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
 
-      - name: Generate Gradle wrapper
-        run: gradle wrapper --gradle-version 8.7
+      - name: Locate Gradle project
+        id: locate
+        run: |
+          FILE="$(find . -name settings.gradle.kts -not -path './.git/*' | head -n 1)"
+          if [ -z "$FILE" ]; then
+            echo "::error::仓库里找不到 settings.gradle.kts，请确认把 canon-r7-wifi 里的文件（含 app 目录）上传到了仓库"
+            exit 1
+          fi
+          DIR="$(dirname "$FILE")"
+          echo "project_dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "项目目录：$DIR"
 
       - name: Build debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: r7connect-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/*.apk
