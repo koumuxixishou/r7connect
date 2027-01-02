@@ -55,7 +55,7 @@ class MainActivity : AppCompatActivity() {
     private val fileAdapter = FileAdapter { file -> onFileClick(file) }
 
     companion object {
-        private const val APP_VER = "0.1.5"
+        private const val APP_VER = "0.1.6"
     }
 
     private val openLutLauncher =
