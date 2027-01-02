@@ -28,8 +28,10 @@ import com.r7connect.app.raw.RawEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import kotlin.math.pow
 import java.io.File
 
@@ -48,11 +50,12 @@ class MainActivity : AppCompatActivity() {
     private var previewW = 0
     private var previewH = 0
     private var renderJob: Job? = null
+    private var heartbeatJob: Job? = null
 
     private val fileAdapter = FileAdapter { file -> onFileClick(file) }
 
     companion object {
-        private const val APP_VER = "0.1.4"
+        private const val APP_VER = "0.1.5"
     }
 
     private val openLutLauncher =
@@ -118,10 +121,11 @@ class MainActivity : AppCompatActivity() {
                 c
             }.onSuccess { c ->
                 setStatus("已连接：${c.baseUrl}（${c.contentsPrefix}，存储=${c.storages}，v$APP_VER）")
+                startHeartbeat(c)
                 refreshFiles(c)
             }.onFailure { e ->
-                setStatus("连接失败：${e.message}")
-                toast("连接失败：${e.message}")
+                setStatus("连接失败：${friendlyError(e)}")
+                toast("连接失败：${friendlyError(e)}")
             }
         }
     }
@@ -143,13 +147,43 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun refreshFiles(c: CcapiClient) {
         setStatus("正在读取文件列表 ...")
-        runCatching { c.listAll() }.onSuccess { list ->
+        val result = runCatching {
+            try {
+                c.listAll()
+            } catch (e: IOException) {
+                delay(1500)
+                c.listAll()
+            }
+        }
+        result.onSuccess { list ->
             files = list.filter { !it.isDirectory }
             fileAdapter.submit(files)
             setStatus("共 ${files.size} 个文件（v$APP_VER），正在读取日期/大小 ...")
             loadMetadata(c)
         }.onFailure { e ->
-            setStatus("读取列表失败：${e.message}")
+            setStatus("读取列表失败：${friendlyError(e)}")
+        }
+    }
+
+    /** 超时类错误转成可操作的中文提示。 */
+    private fun friendlyError(e: Throwable): String {
+        val m = e.message ?: "未知错误"
+        val l = m.lowercase()
+        return if (l.contains("failed to connect") || l.contains("timed out") ||
+            l.contains("timeout") || l.contains("failed to host")
+        ) {
+            "相机无响应（连接超时）。请确认：① 相机仍停在 Camera Control API 界面且没休眠（建议把相机的自动关机设为关闭/最长）；② 手机还连着相机 WiFi；③ 在相机上重新点一次「连接」再试。"
+        } else m
+    }
+
+    /** 定期轻量请求，尝试让相机保持唤醒（防止 CCAPI 中途休眠断线）。 */
+    private fun startHeartbeat(c: CcapiClient) {
+        heartbeatJob?.cancel()
+        heartbeatJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(20_000)
+                runCatching { c.deviceStatus() }
+            }
         }
     }
 
@@ -212,7 +246,7 @@ class MainActivity : AppCompatActivity() {
                     decodePreview(local)
                 }
             }.onFailure { e ->
-                setStatus("下载失败：${e.message}")
+                setStatus("下载失败：${friendlyError(e)}")
             }
         }
     }
@@ -387,6 +421,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        heartbeatJob?.cancel()
         releasePreview()
         client?.close()
         super.onDestroy()

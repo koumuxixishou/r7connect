@@ -2,7 +2,6 @@ package com.r7connect.app.ccapi
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -66,10 +65,8 @@ class CcapiClient(
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            // 相机 CCAPI 会主动关闭 keep-alive 连接；允许重试 + 关闭连接复用，
-            // 否则第二个请求容易报 "unexpected end of stream"
+            // 相机 CCAPI 偶发主动关闭 keep-alive 连接；允许自动重试即可（复用失效时会换新连接）
             .retryOnConnectionFailure(true)
-            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         if (useHttps) {
             // 相机使用自签名证书时需全局信任（仅限连接自己的相机，切勿用于公网）。
             b.sslSocketFactory(trustAllSsl(), trustAllManager())
