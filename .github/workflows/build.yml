@@ -46,6 +46,7 @@ jobs:
           else
             echo "未发现 r7connect-src.zip，使用仓库现有文件"
           fi
+          find . -not -path './.git/*' -exec touch {} +
 
       - name: Locate Gradle project
         id: locate
