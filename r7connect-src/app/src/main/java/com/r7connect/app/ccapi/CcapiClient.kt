@@ -166,11 +166,14 @@ class CcapiClient(
 
     data class CameraFile(
         val name: String,
-        val path: String,          // 相对 sd1 的路径，例如 "100CANON/IMG_0001.CR3"
+        val path: String,          // 「存储/目录/文件名」相对 contents 根
         val isDirectory: Boolean,
-        val sizeBytes: Long,
-        val isRaw: Boolean,
+        var sizeBytes: Long,
+        var isRaw: Boolean,
+        var dateTime: String? = null,
     )
+
+    data class FileMeta(val sizeBytes: Long, val dateTime: String?)
 
     /** 列出某个存储目录（路径相对 contents 根，例如 "sd/" 或 "sd/100CANON/"）。 */
     suspend fun listDir(dir: String): List<CameraFile> = withContext(Dispatchers.IO) {
@@ -295,8 +298,7 @@ class CcapiClient(
             } else {
                 out += CameraFile(
                     name, dirPrefix + name, false, 0,
-                    name.endsWith(".CR3", true) || name.endsWith(".CR2", true) ||
-                        name.endsWith(".JPG", true) || name.endsWith(".JPEG", true)
+                    name.endsWith(".CR3", true) || name.endsWith(".CR2", true)
                 )
             }
         }
@@ -339,7 +341,7 @@ class CcapiClient(
         out: File,
         onProgress: ((downloaded: Long, total: Long) -> Unit)? = null,
     ): Long = withContext(Dispatchers.IO) {
-        val url = "$contentsRoot/${path.trimStart('/')}?kind=source"
+        val url = "${baseUrl}${contentsRoot}/${path.trimStart('/')}?kind=source"
         var lastError: IOException? = null
         repeat(3) { attempt ->
             try {
@@ -388,10 +390,27 @@ class CcapiClient(
 
     /** 取缩略图（kind=thumbnail，160x120 内嵌小图）。 */
     suspend fun getThumbnail(path: String): ByteArray = withContext(Dispatchers.IO) {
-        val url = "$contentsRoot/${path.trimStart('/')}?kind=thumbnail"
+        val url = "${baseUrl}${contentsRoot}/${path.trimStart('/')}?kind=thumbnail"
         http.newCall(Request.Builder().url(url).header("Accept-Encoding", "identity").build()).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("缩略图 HTTP ${resp.code}")
             resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    /** 读取单个文件信息（大小 / 拍摄时间），失败返回 null。 */
+    suspend fun fileInfo(path: String): FileMeta? = withContext(Dispatchers.IO) {
+        val url = "${baseUrl}${contentsRoot}/${path.trimStart('/')}?kind=info"
+        val body = runCatching { getRaw(url, allow404 = true) }.getOrNull()
+            ?: return@withContext null
+        try {
+            val json = JSONObject(body)
+            val size = json.optLong("filesize", json.optLong("size", 0L))
+            val dt = json.optString("dateTime")
+                .ifBlank { json.optString("datetime") }
+                .ifBlank { null }
+            FileMeta(size, dt)
+        } catch (e: Exception) {
+            null
         }
     }
 

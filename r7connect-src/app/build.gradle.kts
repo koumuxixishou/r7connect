@@ -13,7 +13,7 @@ android {
         minSdk = 29          // Android 10；VIVO X200 Pro Mini（Android 15）向下兼容
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.1.4"
 
         // 只编 arm64（真机）与 x86_64（模拟器调试）；可按需裁剪。
         ndk {

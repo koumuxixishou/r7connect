@@ -2,6 +2,7 @@ package com.r7connect.app
 
 import android.content.ContentValues
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -49,6 +50,10 @@ class MainActivity : AppCompatActivity() {
     private var renderJob: Job? = null
 
     private val fileAdapter = FileAdapter { file -> onFileClick(file) }
+
+    companion object {
+        private const val APP_VER = "0.1.4"
+    }
 
     private val openLutLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -112,7 +117,7 @@ class MainActivity : AppCompatActivity() {
                 client = c
                 c
             }.onSuccess { c ->
-                setStatus("已连接：${c.baseUrl}（${c.contentsPrefix}）")
+                setStatus("已连接：${c.baseUrl}（${c.contentsPrefix}，存储=${c.storages}，v$APP_VER）")
                 refreshFiles(c)
             }.onFailure { e ->
                 setStatus("连接失败：${e.message}")
@@ -141,25 +146,50 @@ class MainActivity : AppCompatActivity() {
         runCatching { c.listAll() }.onSuccess { list ->
             files = list.filter { !it.isDirectory }
             fileAdapter.submit(files)
-            setStatus("共 ${files.size} 个文件")
+            setStatus("共 ${files.size} 个文件（v$APP_VER），正在读取日期/大小 ...")
+            loadMetadata(c)
         }.onFailure { e ->
             setStatus("读取列表失败：${e.message}")
         }
     }
 
+    /** 后台逐个读取文件信息（日期/大小），并刷新分组列表。 */
+    private suspend fun loadMetadata(c: CcapiClient) {
+        var done = 0
+        for (f in files) {
+            if (f.sizeBytes > 0 && f.dateTime != null) {
+                done++
+                continue
+            }
+            val meta = runCatching { c.fileInfo(f.path) }.getOrNull()
+            if (meta != null) {
+                if (meta.sizeBytes > 0) f.sizeBytes = meta.sizeBytes
+                if (meta.dateTime != null) f.dateTime = meta.dateTime
+            }
+            done++
+            if (done % 5 == 0 || done == files.size) {
+                fileAdapter.submit(files)
+                setStatus("已读取 $done/${files.size} 个文件信息（v$APP_VER）")
+            }
+        }
+        fileAdapter.submit(files)
+        setStatus("共 ${files.size} 个文件（v$APP_VER）")
+    }
+
     // ---- 文件选择 ----
 
     private fun onFileClick(file: CcapiClient.CameraFile) {
-        if (!file.isRaw) {
-            toast("请选择 CR3/CR2 RAW 文件")
+        val isJpg = file.name.endsWith(".JPG", true) || file.name.endsWith(".JPEG", true)
+        if (!file.isRaw && !isJpg) {
+            toast("暂不支持该类型：${file.name}")
             return
         }
         val c = client ?: run { toast("请先连接相机"); return }
         lifecycleScope.launch {
             setStatus("正在下载 ${file.name} ...")
-            val cacheDir = File(cacheDir, "raw")
-            cacheDir.mkdirs()
-            val local = File(cacheDir, file.name)
+            val dir = File(cacheDir, if (isJpg) "img" else "raw")
+            dir.mkdirs()
+            val local = File(dir, file.name)
             runCatching {
                 c.downloadFile(file.path, local) { done, total ->
                     if (total > 0 && done % (1024 * 1024 * 2L) < 64 * 1024) {
@@ -167,8 +197,20 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }.onSuccess { bytes ->
-                setStatus("下载完成（${bytes / 1024 / 1024}MB），正在解码 ...")
-                decodePreview(local)
+                if (isJpg) {
+                    val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(local.absolutePath) }
+                    if (bmp != null) {
+                        binding.ivPreview.setImageBitmap(bmp)
+                        binding.ivPreview.isVisible = true
+                        localRawPath = null
+                        setStatus("已加载 ${file.name}（JPG ${bytes / 1024} KB）")
+                    } else {
+                        setStatus("JPG 解码失败：${file.name}")
+                    }
+                } else {
+                    setStatus("下载完成（${bytes / 1024 / 1024}MB），正在解码 ...")
+                    decodePreview(local)
+                }
             }.onFailure { e ->
                 setStatus("下载失败：${e.message}")
             }
@@ -354,36 +396,91 @@ class MainActivity : AppCompatActivity() {
 
     private class FileAdapter(
         private val onClick: (CcapiClient.CameraFile) -> Unit,
-    ) : RecyclerView.Adapter<FileAdapter.VH>() {
+    ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-        private val items = mutableListOf<CcapiClient.CameraFile>()
+        private data class Row(val header: String? = null, val file: CcapiClient.CameraFile? = null)
+
+        private var rows: List<Row> = emptyList()
+        private val collapsed = mutableSetOf<String>()
+        private var all: List<CcapiClient.CameraFile> = emptyList()
 
         fun submit(list: List<CcapiClient.CameraFile>) {
-            items.clear()
-            items.addAll(list)
+            all = list
+            rebuild()
+        }
+
+        private fun dateKey(f: CcapiClient.CameraFile): String {
+            val d = f.dateTime?.take(10)?.ifBlank { null }
+            if (d != null) return d
+            // 没有日期时按所在文件夹分组（path 形如 card1/102EOSR7/xxx）
+            val seg = f.path.split('/')
+            val folder = if (seg.size >= 3) seg[seg.size - 2] else null
+            return if (folder != null) "📁 $folder" else "未知日期"
+        }
+
+        private fun rebuild() {
+            val sorted = all.sortedWith(
+                compareByDescending<CcapiClient.CameraFile> { it.dateTime ?: "" }
+                    .thenByDescending { it.name }
+            )
+            val out = mutableListOf<Row>()
+            var last: String? = null
+            for (f in sorted) {
+                val key = dateKey(f)
+                if (key != last) {
+                    out += Row(header = key)
+                    last = key
+                }
+                if (key !in collapsed) out += Row(file = f)
+            }
+            rows = out
             notifyDataSetChanged()
         }
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val v = LayoutInflater.from(parent.context)
-                .inflate(android.R.layout.simple_list_item_2, parent, false)
-            return VH(v)
+        private fun toggle(key: String) {
+            if (!collapsed.add(key)) collapsed.remove(key)
+            rebuild()
         }
 
-        override fun onBindViewHolder(holder: VH, position: Int) {
-            val f = items[position]
-            holder.name.text = f.name
-            holder.desc.text = if (f.isRaw) {
-                "RAW · ${f.sizeBytes / 1024} KB"
+        override fun getItemViewType(position: Int): Int =
+            if (rows[position].header != null) 0 else 1
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val inf = LayoutInflater.from(parent.context)
+            return if (viewType == 0) {
+                HeaderVH(inf.inflate(android.R.layout.simple_list_item_1, parent, false))
             } else {
-                "JPG · ${f.sizeBytes / 1024} KB"
+                FileVH(inf.inflate(android.R.layout.simple_list_item_2, parent, false))
             }
-            holder.itemView.setOnClickListener { onClick(f) }
         }
 
-        override fun getItemCount(): Int = items.size
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val row = rows[position]
+            val header = row.header
+            if (header != null) {
+                val h = holder as HeaderVH
+                val arrow = if (header in collapsed) "▸" else "▾"
+                val count = all.count { dateKey(it) == header }
+                h.tv.text = "$arrow $header（$count）"
+                h.itemView.setOnClickListener { toggle(header) }
+            } else {
+                val f = row.file!!
+                val vh = holder as FileVH
+                vh.name.text = f.name
+                val size = if (f.sizeBytes > 0) "${f.sizeBytes / 1024} KB" else "—"
+                val kind = if (f.isRaw) "RAW" else "JPG"
+                vh.desc.text = "$kind · $size"
+                vh.itemView.setOnClickListener { onClick(f) }
+            }
+        }
 
-        class VH(v: View) : RecyclerView.ViewHolder(v) {
+        override fun getItemCount(): Int = rows.size
+
+        class HeaderVH(v: View) : RecyclerView.ViewHolder(v) {
+            val tv: TextView = v.findViewById(android.R.id.text1)
+        }
+
+        class FileVH(v: View) : RecyclerView.ViewHolder(v) {
             val name: TextView = v.findViewById(android.R.id.text1)
             val desc: TextView = v.findViewById(android.R.id.text2)
         }
