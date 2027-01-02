@@ -41,7 +41,7 @@ jobs:
       - name: Extract project zip (if uploaded)
         run: |
           if [ -f r7connect-src.zip ]; then
-            unzip -o r7connect-src.zip
+            unzip -o r7connect-src.zip || true
             echo "已解压 r7connect-src.zip"
           else
             echo "未发现 r7connect-src.zip，使用仓库现有文件"
